@@ -2,36 +2,30 @@
 import { ref, onMounted, onUnmounted, watch } from 'vue'
 
 // ==========================================
-// 1. 【终极版 Schema 数据结构】
-// 包含了字体选择、背景类型、渐变参数、网络背景图、排版参数等
+// 1. 【默认海报配置（用于重置）】
 // ==========================================
-const pageSchema = ref({
-  posterText: "ART FESTIVAL",      // 海报文字
-  fontFamily: "Montserrat",        // 默认可变字体
-  textColor: "#ffffff",            // 字体颜色
-  
-  // 背景配置
-  backgroundType: "gradient",      // solid (纯色), gradient (渐变), image (图片)
-  backgroundColor: "#111111",      // 纯色背景
-  gradientColor1: "#1e3c72",       // 渐变色1
-  gradientColor2: "#2a5298",       // 渐变色2
-  gradientAngle: 135,              // 渐变角度
-  bgImageUrl: "https://images.unsplash.com/photo-1579783900882-c0d3dad7b119?w=800&auto=format&fit=crop", // 默认艺术图片背景
-  
-  // 字体排版
-  fontSize: 48,                    // 字体大小 (px)
-  letterSpacing: 2,                // 字间距 (px)
-  textYPosition: 120,              // 文字在左侧的上下位置 (px)
-  
+const DEFAULT_SCHEMA = {
+  posterText: "ART FESTIVAL",
+  fontFamily: "Montserrat",
+  textColor: "#ffffff",
+  backgroundType: "gradient",
+  backgroundColor: "#111111",
+  gradientColor1: "#1e3c72",
+  gradientColor2: "#2a5298",
+  gradientAngle: 135,
+  bgImageUrl: "https://images.unsplash.com/photo-1579783900882-c0d3dad7b119?w=800&auto=format&fit=crop",
+  fontSize: 48,
+  letterSpacing: 2,
+  textYPosition: 120,
   scrollRange: {
     start: 0,
-    end: 250                       // 动画滚动的终点高度
-  },
+    end: 250
+n  },
   animations: [
     {
       property: "fontWeight",
-      startValue: 900,             // 初始字重（极粗）
-      endValue: 100                // 结束字重（极细）
+      startValue: 900,
+      endValue: 100
     },
     {
       property: "opacity",
@@ -39,11 +33,15 @@ const pageSchema = ref({
       endValue: 0.2
     }
   ]
-})
+}
 
 // ==========================================
-// 2. 【实时计算的样式状态】
+// 2. 【响应式状态定义】
 // ==========================================
+const pageSchema = ref({ ...DEFAULT_SCHEMA })
+const isPreviewMode = ref(false) // 是否开启“纯享预览模式”
+
+// 实时计算的样式状态
 const timeStyles = ref({
   fontWeight: pageSchema.value.animations[0].startValue,
   opacity: pageSchema.value.animations[1].startValue
@@ -52,7 +50,57 @@ const timeStyles = ref({
 // 引用左侧预览容器
 const previewRef = ref<HTMLElement | null>(null)
 
-// 滚动计算逻辑
+// ==========================================
+// 3. 【Base64 安全编码转换（支持中文等 UTF-8 字符）】
+// 用来将 Schema 编码成无乱码的 URL 字符串
+// ==========================================
+const utf8ToB64 = (str: string) => {
+  return window.btoa(unescape(encodeURIComponent(str)))
+}
+
+const b64ToUtf8 = (str: string) => {
+  return decodeURIComponent(escape(window.atob(str)))
+}
+
+// ==========================================
+// 4. 【核心加载与保存生命周期】
+// ==========================================
+onMounted(() => {
+  // ① 优先检测：URL 链接中是否带有分享者的海报 schema 数据
+  const params = new URLSearchParams(window.location.search)
+  const sharedData = params.get('poster')
+  
+  if (sharedData) {
+    try {
+      // 成功解析出好友分享的海报
+      const decodedSchema = JSON.parse(b64ToUtf8(sharedData))
+      pageSchema.value = decodedSchema
+      isPreviewMode.value = true // 被分享者默认直接打开“纯享预览模式”
+    } catch (e) {
+      console.error("解析分享链接失败:", e)
+    }
+  } else {
+    // ② 若没有分享数据，则读取本地保存的设计
+    const saved = localStorage.getItem('dynamic-poster-schema')
+    if (saved) {
+      try {
+        pageSchema.value = JSON.parse(saved)
+      } catch (e) {}
+    }
+  }
+
+  // 初始化绑定滚动
+  previewRef.value?.addEventListener('scroll', handleScroll)
+  handleScroll()
+})
+
+onUnmounted(() => {
+  previewRef.value?.removeEventListener('scroll', handleScroll)
+})
+
+// ==========================================
+// 5. 【动画映射计算逻辑】
+// ==========================================
 const handleScroll = () => {
   if (!previewRef.value) return
   
@@ -82,24 +130,55 @@ const handleScroll = () => {
   }
 }
 
-// 监听 Schema 的任何改动，保证即便不滚动，预览区也实时刷新
-watch(pageSchema, () => {
+// 深度监听 Schema：实时计算动效，且“自动保存到本地”
+watch(pageSchema, (newVal) => {
   handleScroll()
+  // 如果不是预览他人分享的链接，就自动存入 LocalStorage
+  const params = new URLSearchParams(window.location.search)
+  if (!params.get('poster')) {
+    localStorage.setItem('dynamic-poster-schema', JSON.stringify(newVal))
+  }
 }, { deep: true })
 
-onMounted(() => {
-  previewRef.value?.addEventListener('scroll', handleScroll)
-})
-
-onUnmounted(() => {
-  previewRef.value?.removeEventListener('scroll', handleScroll)
-})
-
 // ==========================================
-// 3. 【辅助计算函数：生成动态 CSS 样式】
+// 6. 【功能函数：重置、分享、切换预览】
 // ==========================================
 
-// 根据 backgroundType 动态生成左侧海报背景的 CSS
+// 恢复默认设置
+const handleReset = () => {
+  if (confirm("确定要恢复默认设置吗？这会清除你当前修改的背景和文字样式哦。")) {
+    pageSchema.value = JSON.parse(JSON.stringify(DEFAULT_SCHEMA))
+    localStorage.removeItem('dynamic-poster-schema')
+    // 清除 URL 里的分享参数
+    window.history.replaceState({}, document.title, window.location.pathname)
+  }
+}
+
+// 复制分享链接
+const handleShare = () => {
+  try {
+    const schemaStr = JSON.stringify(pageSchema.value)
+    const encoded = utf8ToB64(schemaStr)
+    const shareUrl = `${window.location.origin}${window.location.pathname}?poster=${encoded}`
+    
+    // 写入剪贴板
+    navigator.clipboard.writeText(shareUrl).then(() => {
+      alert("🎉 分享链接已成功复制到剪贴板！\n快发送给你的朋友，让他们直接滑动欣赏你的海报神作吧！")
+    })
+  } catch (err) {
+    alert("生成链接失败，请重试！")
+  }
+}
+
+// 退出分享模式，去往编辑
+const exitSharedView = () => {
+  window.history.replaceState({}, document.title, window.location.pathname)
+  isPreviewMode.value = false
+}
+
+// ==========================================
+// 7. 【样式生成辅助】
+// ==========================================
 const getBackgroundStyle = () => {
   const type = pageSchema.value.backgroundType
   if (type === 'solid') {
@@ -118,7 +197,6 @@ const getBackgroundStyle = () => {
   return {}
 }
 
-// 动态计算海报艺术文字的排版和动画样式
 const getTextStyle = () => {
   return {
     fontWeight: timeStyles.value.fontWeight,
@@ -133,7 +211,7 @@ const getTextStyle = () => {
 </script>
 
 <template>
-  <div class="editor-layout">
+  <div class="editor-layout" :class="{ 'pure-preview-mode': isPreviewMode }">
     
     <div class="preview-pane" ref="previewRef">
       <div class="poster-background" :style="getBackgroundStyle()"></div>
@@ -154,14 +232,26 @@ const getTextStyle = () => {
           <div class="card-content">通过滚动，让字体在粗细、虚实之间完成呼吸过渡。这是高级网页和数字杂志常用的排版交互。</div>
         </div>
         
-        <div class="card">
-          <div class="card-title">💡 排版小帖士</div>
-          <div class="card-content">当文字很粗时，尝试缩小字间距（Letter Spacing）；当文字变细时，尝试拉大字间距，会非常有设计感。</div>
+        <div class="card" v-if="!isPreviewMode">
+          <div class="card-title">💾 自动保存已开启</div>
+          <div class="card-content">你在右侧做出的任何改动，都会默默保存在你的电脑本地。即便刷新网页也不会丢失！</div>
+        </div>
+
+        <div class="card" v-if="isPreviewMode">
+          <div class="card-title">✨ 纯享模式</div>
+          <div class="card-content">如果你看到的是朋友发来的海报，试着在左侧往下滑动。点击右下角可以回到你自己的编辑器。</div>
         </div>
       </div>
     </div>
 
-    <div class="editor-pane">
+    <div class="editor-pane" v-if="!isPreviewMode">
+      
+      <div class="top-action-bar">
+        <button class="btn btn-primary" @click="handleShare">🔗 分享</button>
+        <button class="btn btn-secondary" @click="isPreviewMode = true">👁️ 预览</button>
+        <button class="btn btn-danger" @click="handleReset">🔄 重置</button>
+      </div>
+
       <h2 class="panel-title">艺术海报设计器</h2>
       <p class="panel-desc">支持无极可变字体的动效生成工具</p>
 
@@ -191,11 +281,11 @@ const getTextStyle = () => {
 
       <div class="form-row">
         <div class="form-group">
-          <label>字号大小 (Size): <span class="highlight">{{ pageSchema.fontSize }}px</span></label>
+          <label>字号大小: <span class="highlight">{{ pageSchema.fontSize }}px</span></label>
           <input type="range" min="24" max="80" step="2" v-model.number="pageSchema.fontSize" />
         </div>
         <div class="form-group">
-          <label>字距 (Spacing): <span class="highlight">{{ pageSchema.letterSpacing }}px</span></label>
+          <label>字距: <span class="highlight">{{ pageSchema.letterSpacing }}px</span></label>
           <input type="range" min="-5" max="20" step="1" v-model.number="pageSchema.letterSpacing" />
         </div>
       </div>
@@ -254,7 +344,6 @@ const getTextStyle = () => {
       <div v-if="pageSchema.backgroundType === 'image'" class="form-group animated-field">
         <label>网络背景图链接 (Unsplash URL)</label>
         <input type="text" v-model="pageSchema.bgImageUrl" placeholder="请粘贴网络图片链接" class="form-control" />
-        <p class="field-desc">你可以粘贴任何网上的图片地址进行实时替换</p>
       </div>
 
       <div class="section-title">C. 滚动动效微调</div>
@@ -277,11 +366,18 @@ const getTextStyle = () => {
 
     </div>
 
+    <button 
+      class="float-exit-btn" 
+      v-if="isPreviewMode" 
+      @click="exitSharedView"
+    >
+      ⚙️ 打开/返回编辑器
+    </button>
+
   </div>
 </template>
 
 <style scoped>
-/* 引入 Google Fonts 的 Montserrat 和 Playfair Display 两款包含全字重(100-900)的无极可变字体 */
 @import url('https://fonts.googleapis.com/css2?family=Montserrat:wght@100..900&family=Playfair+Display:wght@400..900&display=swap');
 
 /* 整体布局 */
@@ -306,6 +402,12 @@ const getTextStyle = () => {
   padding-top: 80px;
 }
 
+/* 当开启纯享预览模式时，预览区直接铺满全屏 */
+.pure-preview-mode .preview-pane {
+  width: 100vw;
+  flex: none;
+}
+
 /* 动态背景层 */
 .poster-background {
   position: absolute;
@@ -317,7 +419,7 @@ const getTextStyle = () => {
   transition: all 0.3s ease;
 }
 
-/* 电影级暗角遮罩，帮助文字看清 */
+/* 电影级暗角遮罩 */
 .poster-overlay {
   position: absolute;
   top: 0;
@@ -326,20 +428,19 @@ const getTextStyle = () => {
   bottom: 0;
   background: radial-gradient(circle, rgba(0,0,0,0) 30%, rgba(0,0,0,0.5) 100%);
   z-index: 2;
-  pointer-events: none; /* 穿透鼠标，不影响左侧独立滚动 */
+  pointer-events: none;
 }
 
-/* 海报艺术文字（绑定可变字体） */
+/* 海报艺术文字 */
 .time-display {
   position: fixed;
   text-align: center;
   max-width: 85%;
   line-height: 1.1;
   z-index: 10;
-  /* 触发 GPU 加速，让可变字体的过渡丝滑无暇 */
   will-change: font-weight, opacity, font-size, letter-spacing, top;
   -webkit-font-smoothing: antialiased;
-  text-transform: uppercase; /* 艺术字一般全大写会更好看 */
+  text-transform: uppercase;
   text-shadow: 0 4px 15px rgba(0,0,0,0.3);
 }
 
@@ -403,6 +504,44 @@ const getTextStyle = () => {
   box-shadow: -10px 0 30px rgba(0,0,0,0.6);
 }
 
+/* 顶栏控制按钮 */
+.top-action-bar {
+  display: flex;
+  gap: 10px;
+  margin-bottom: 24px;
+}
+
+.btn {
+  flex: 1;
+  padding: 8px 12px;
+  border: none;
+  border-radius: 6px;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: opacity 0.2s;
+}
+
+.btn:hover {
+  opacity: 0.9;
+}
+
+.btn-primary {
+  background: #3b82f6;
+  color: #fff;
+}
+
+.btn-secondary {
+  background: #333;
+  color: #fff;
+}
+
+.btn-danger {
+  background: rgba(239, 68, 68, 0.2);
+  color: #f87171;
+  border: 1px solid rgba(239, 68, 68, 0.3);
+}
+
 .panel-title {
   font-size: 20px;
   font-weight: 700;
@@ -439,12 +578,6 @@ const getTextStyle = () => {
   font-size: 12px;
   font-weight: 600;
   color: #aaa;
-}
-
-.field-desc {
-  font-size: 11px;
-  color: #666;
-  margin: -4px 0 0 0;
 }
 
 .highlight {
@@ -570,5 +703,27 @@ input[type="range"]::-webkit-slider-thumb:hover {
 @keyframes fadeIn {
   from { opacity: 0; transform: translateY(-5px); }
   to { opacity: 1; transform: translateY(0); }
+}
+
+/* 浮动退出预览按钮 */
+.float-exit-btn {
+  position: fixed;
+  bottom: 24px;
+  right: 24px;
+  background: #3b82f6;
+  color: white;
+  border: none;
+  padding: 10px 20px;
+  border-radius: 30px;
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+  box-shadow: 0 4px 15px rgba(59, 130, 246, 0.4);
+  z-index: 100;
+  transition: transform 0.2s;
+}
+
+.float-exit-btn:hover {
+  transform: scale(1.05);
 }
 </style>

@@ -20,7 +20,7 @@ const DEFAULT_SCHEMA = {
   scrollRange: {
     start: 0,
     end: 250
-n  },
+  },
   animations: [
     {
       property: "fontWeight",
